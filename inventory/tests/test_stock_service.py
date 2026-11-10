@@ -3,11 +3,12 @@ from unittest.mock import patch
 from datetime import timedelta
 
 from inventory.models import Stock, Product
-from inventory.services import add_stock
+from inventory.services import InsufficientStockError, add_stock, remove_stock
 from decimal import Decimal
 from django.db import connections
 
 from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 def run_add_stock(product_id: int, amount: int):
     try:
@@ -133,3 +134,168 @@ def test_add_stock_concurrent_updates():
     assert stock.reserved_quantity == 4
     assert stock.available == 18
     assert stock.product == product
+
+@pytest.mark.django_db
+def test_remove_stock_decreases_quantity():
+    product = Product.objects.create(
+        sku='PROD-009',
+        name='Cadeira Gamer',
+        price=Decimal('999.90')
+    )
+
+    stock_data = {
+        'product': product,
+        'quantity': 20,
+        'reserved_quantity': 8
+    }
+
+    stock = Stock.objects.create(**stock_data)
+
+    date_before = stock.updated_at
+    expected_time = date_before + timedelta(seconds=1)
+
+    with patch('inventory.services.timezone.now', return_value=expected_time):
+        result = remove_stock(product_id=product.id, amount=5)
+
+    assert result is None
+
+    stock.refresh_from_db()
+
+    assert stock.updated_at == expected_time
+    assert stock.quantity == 15
+    assert stock.reserved_quantity == 8
+    assert stock.available == 7
+    assert stock.product == product
+
+@pytest.mark.django_db
+def test_remove_stock_exactly_available():
+    product = Product.objects.create(
+        sku='PROD-010', name='Produto limite', price=Decimal('99.90')
+    )
+    stock = Stock.objects.create(product=product, quantity=20, reserved_quantity=8)
+    expected_time = stock.updated_at + timedelta(seconds=1)
+
+    with patch('inventory.services.timezone.now', return_value=expected_time):
+        result = remove_stock(product_id=product.id, amount=12)
+
+    stock.refresh_from_db()
+
+    assert result is None
+    assert stock.quantity == 8
+    assert stock.reserved_quantity == 8
+    assert stock.available == 0
+    assert stock.product_id == product.id
+    assert stock.updated_at == expected_time
+
+
+@pytest.mark.django_db
+def test_remove_stock_insufficient_stock_preserves_state():
+    product = Product.objects.create(
+        sku='PROD-011', name='Produto insuficiente', price=Decimal('99.90')
+    )
+    stock = Stock.objects.create(product=product, quantity=20, reserved_quantity=8)
+    date_before = stock.updated_at
+    expected_time = date_before + timedelta(seconds=1)
+
+    with patch('inventory.services.timezone.now', return_value=expected_time):
+        with pytest.raises(InsufficientStockError):
+            remove_stock(product_id=product.id, amount=13)
+
+    stock.refresh_from_db()
+
+    assert stock.quantity == 20
+    assert stock.reserved_quantity == 8
+    assert stock.available == 12
+    assert stock.product_id == product.id
+    assert stock.updated_at == date_before
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    'amount, expected_exception',
+    [
+        (0, ValueError),
+        (-5, ValueError),
+        ('5', TypeError),
+        (True, TypeError),
+        (False, TypeError),
+        (2.5, TypeError),
+        (Decimal('2'), TypeError),
+        (None, TypeError),
+    ],
+)
+def test_remove_stock_invalid_amount_preserves_state(amount, expected_exception):
+    product = Product.objects.create(
+        sku='PROD-012', name='Produto validacao', price=Decimal('99.90')
+    )
+    stock = Stock.objects.create(product=product, quantity=20, reserved_quantity=8)
+    date_before = stock.updated_at
+    expected_time = date_before + timedelta(seconds=1)
+
+    with patch('inventory.services.timezone.now', return_value=expected_time):
+        with pytest.raises(expected_exception):
+            remove_stock(product_id=product.id, amount=amount)
+
+    stock.refresh_from_db()
+
+    assert stock.quantity == 20
+    assert stock.reserved_quantity == 8
+    assert stock.available == 12
+    assert stock.product_id == product.id
+    assert stock.updated_at == date_before
+
+
+@pytest.mark.django_db
+def test_remove_stock_without_existing_stock():
+    product = Product.objects.create(
+        sku='PROD-013', name='Produto sem estoque', price=Decimal('99.90')
+    )
+    assert not Stock.objects.filter(product=product).exists()
+
+    with pytest.raises(Stock.DoesNotExist):
+        remove_stock(product_id=product.id, amount=1)
+
+    assert not Stock.objects.filter(product=product).exists()
+
+
+def run_remove_stock(product_id: int, amount: int, barrier: Barrier):
+    try:
+        barrier.wait(timeout=10)
+        return remove_stock(product_id=product_id, amount=amount)
+    finally:
+        connections.close_all()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_remove_stock_concurrent_updates_respect_available_stock():
+    assert connections['default'].vendor == 'postgresql', 'This test requires PostgreSQL.'
+    product = Product.objects.create(
+        sku='PROD-014', name='Produto concorrencia', price=Decimal('99.90')
+    )
+    stock = Stock.objects.create(product=product, quantity=20, reserved_quantity=8)
+    barrier = Barrier(2)
+    successes = 0
+    insufficient_stock_errors = 0
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(run_remove_stock, product.id, 8, barrier)
+            for _ in range(2)
+        ]
+        for future in futures:
+            try:
+                result = future.result(timeout=15)
+            except InsufficientStockError:
+                insufficient_stock_errors += 1
+            else:
+                assert result is None
+                successes += 1
+
+    stock.refresh_from_db()
+
+    assert successes == 1
+    assert insufficient_stock_errors == 1
+    assert stock.quantity == 12
+    assert stock.reserved_quantity == 8
+    assert stock.available == 4
+    assert stock.product_id == product.id

@@ -1,4 +1,5 @@
 from django.db.models import F
+from inventory.dto import StockSummaryDTO
 from inventory.models import Stock
 from django.utils import timezone
 
@@ -43,3 +44,13 @@ def remove_stock(product_id: int, amount: int) -> None:
             raise Stock.DoesNotExist("Stock not found for the given product_id.")
         
         raise InsufficientStockError("Insufficient stock available for the requested amount.")
+
+
+def get_stock_summary(product_id: int) -> StockSummaryDTO:
+    """Return a stock snapshot without guaranteeing future availability."""
+    stock = Stock.objects.get(product_id=product_id)
+    return StockSummaryDTO(
+        product_id=stock.product_id,
+        quantity=stock.quantity,
+        reserved_quantity=stock.reserved_quantity,
+    )

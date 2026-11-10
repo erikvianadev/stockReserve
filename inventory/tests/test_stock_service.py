@@ -1,9 +1,11 @@
 import pytest
+from dataclasses import FrozenInstanceError
 from unittest.mock import patch
 from datetime import timedelta
 
 from inventory.models import Stock, Product
-from inventory.services import InsufficientStockError, add_stock, remove_stock
+from inventory.dto import StockSummaryDTO
+from inventory.services import InsufficientStockError, add_stock, get_stock_summary, remove_stock
 from decimal import Decimal
 from django.db import connections
 
@@ -299,3 +301,75 @@ def test_remove_stock_concurrent_updates_respect_available_stock():
     assert stock.reserved_quantity == 8
     assert stock.available == 4
     assert stock.product_id == product.id
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('quantity, reserved_quantity', [(20, 8), (20, 20)])
+def test_get_stock_summary_returns_typed_snapshot(quantity, reserved_quantity):
+    product = Product.objects.create(
+        sku='PROD-015', name='Produto resumo', price=Decimal('99.90')
+    )
+    Stock.objects.create(
+        product=product, quantity=quantity, reserved_quantity=reserved_quantity
+    )
+
+    result = get_stock_summary(product_id=product.id)
+
+    assert isinstance(result, StockSummaryDTO)
+    assert result.product_id == product.id
+    assert result.quantity == quantity
+    assert result.reserved_quantity == reserved_quantity
+    assert result.available == quantity - reserved_quantity
+
+
+@pytest.mark.django_db
+def test_get_stock_summary_without_existing_stock():
+    product = Product.objects.create(
+        sku='PROD-016', name='Produto sem resumo', price=Decimal('99.90')
+    )
+
+    with pytest.raises(Stock.DoesNotExist):
+        get_stock_summary(product_id=product.id)
+
+    assert not Stock.objects.filter(product=product).exists()
+
+
+@pytest.mark.django_db
+def test_get_stock_summary_preserves_database_state():
+    product = Product.objects.create(
+        sku='PROD-017', name='Produto consulta', price=Decimal('99.90')
+    )
+    stock = Stock.objects.create(product=product, quantity=20, reserved_quantity=8)
+    stocks_before = list(Stock.objects.order_by('pk').values())
+    products_before = list(Product.objects.order_by('pk').values())
+    expected_time = stock.updated_at + timedelta(seconds=1)
+
+    with patch('inventory.services.timezone.now', return_value=expected_time):
+        get_stock_summary(product_id=product.id)
+
+    assert list(Stock.objects.order_by('pk').values()) == stocks_before
+    assert list(Product.objects.order_by('pk').values()) == products_before
+
+
+@pytest.mark.parametrize('attribute', ['product_id', 'quantity', 'reserved_quantity'])
+def test_stock_summary_dto_is_immutable(attribute):
+    summary = StockSummaryDTO(product_id=1, quantity=20, reserved_quantity=8)
+
+    with pytest.raises(FrozenInstanceError):
+        setattr(summary, attribute, 99)
+
+
+@pytest.mark.django_db
+def test_get_stock_summary_is_independent_of_later_stock_changes():
+    product = Product.objects.create(
+        sku='PROD-018', name='Produto snapshot', price=Decimal('99.90')
+    )
+    Stock.objects.create(product=product, quantity=20, reserved_quantity=8)
+    summary = get_stock_summary(product_id=product.id)
+
+    Stock.objects.filter(product=product).update(quantity=30, reserved_quantity=10)
+
+    assert summary.product_id == product.id
+    assert summary.quantity == 20
+    assert summary.reserved_quantity == 8
+    assert summary.available == 12

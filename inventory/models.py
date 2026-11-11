@@ -72,3 +72,43 @@ class Stock(models.Model):
                 name='inventory_stock_reserved_lte_quantity'
             )
         ]
+
+
+class Reservation(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'PENDING', 'Pending'
+        CONFIRMED = 'CONFIRMED', 'Confirmed'
+        CANCELLED = 'CANCELLED', 'Cancelled'
+        EXPIRED = 'EXPIRED', 'Expired'
+
+    idempotency_key = models.CharField(max_length=255, unique=True)
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.PROTECT,
+        related_name='reservations',
+    )
+    quantity = models.PositiveIntegerField(validators=[MinValueValidator(1)])
+    status = models.CharField(
+        max_length=9,
+        choices=Status.choices,
+        default=Status.PENDING,
+    )
+    expires_at = models.DateTimeField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            CheckConstraint(
+                condition=Q(quantity__gt=0),
+                name='inventory_reservation_quantity_positive',
+            ),
+            CheckConstraint(
+                condition=Q(status__in=['PENDING', 'CONFIRMED', 'CANCELLED', 'EXPIRED']),
+                name='inventory_reservation_status_valid',
+            ),
+            CheckConstraint(
+                condition=GreaterThan(Length(Trim('idempotency_key')), 0),
+                name='inventory_reservation_key_not_blank',
+            ),
+        ]

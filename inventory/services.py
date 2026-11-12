@@ -72,6 +72,101 @@ def _check_reservation_payload(reservation, product_id, quantity):
     return reservation
 
 
+class ReservationConflictError(Exception):
+    """The requested operation conflicts with the persisted reservation state."""
+
+    def __init__(self, reservation: Reservation):
+        self.reservation = reservation
+        self.status = reservation.status
+        super().__init__(f"Reservation {reservation.pk} is {reservation.status}.")
+
+
+class ReservationStockError(Exception):
+    """Reservation stock is missing or inconsistent; the transition was rolled back."""
+
+
+def _transition_reservation(reservation_id: int, target: str) -> Reservation:
+    # Lock order is always reservation, then stock. Sample the application clock
+    # only after both waits, so a request queued before expiry may expire instead.
+    with transaction.atomic():
+        reservation = Reservation.objects.select_for_update().get(pk=reservation_id)
+        if reservation.status != Reservation.Status.PENDING:
+            return reservation
+
+        stock = Stock.objects.select_for_update().filter(
+            product_id=reservation.product_id,
+        ).first()
+        if stock is None:
+            raise ReservationStockError("Stock not found for the reservation.")
+
+        reference_time = timezone.now()
+        expired = reservation.expires_at <= reference_time
+        if target == Reservation.Status.EXPIRED and not expired:
+            return reservation
+        final_status = Reservation.Status.EXPIRED if expired else target
+        eligible = Reservation.objects.filter(
+            pk=reservation.pk, status=Reservation.Status.PENDING,
+        )
+        if expired:
+            eligible = eligible.filter(expires_at__lte=reference_time)
+        else:
+            eligible = eligible.filter(expires_at__gt=reference_time)
+        changed = eligible.update(status=final_status, updated_at=reference_time)
+        if changed != 1:
+            # Zero rows alone says nothing about the cause. Re-read without
+            # touching stock; a still-eligible pending row is an inconsistency.
+            reservation.refresh_from_db()
+            if reservation.status == Reservation.Status.PENDING:
+                if target == Reservation.Status.EXPIRED and reservation.expires_at > reference_time:
+                    return reservation
+                raise ReservationStockError("Pending reservation transition did not apply.")
+            return reservation
+
+        amount = reservation.quantity
+        updates = {
+            'reserved_quantity': F('reserved_quantity') - amount,
+            'updated_at': reference_time,
+        }
+        if final_status == Reservation.Status.CONFIRMED:
+            updates['quantity'] = F('quantity') - amount
+        changed = Stock.objects.filter(
+            pk=stock.pk,
+            reserved_quantity__gte=amount,
+            reserved_quantity__lte=F('quantity'),
+            quantity__gte=amount,
+        ).update(**updates)
+        if changed != 1:
+            raise ReservationStockError("Stock balance cannot cover the reservation.")
+        reservation.refresh_from_db()
+        return reservation
+
+
+def confirm_reservation(reservation_id: int) -> Reservation:
+    """Confirm once, or persist expiry and report its actual state as a conflict."""
+    reservation = _transition_reservation(reservation_id, Reservation.Status.CONFIRMED)
+    # Deliberately outside the transition's atomic block: reporting expiry must
+    # not undo the stock release. An enclosing caller transaction still owns commit.
+    if reservation.status != Reservation.Status.CONFIRMED:
+        raise ReservationConflictError(reservation)
+    return reservation
+
+
+def cancel_reservation(reservation_id: int) -> Reservation:
+    """Cancel once before expiry; an expired pending reservation becomes EXPIRED."""
+    reservation = _transition_reservation(reservation_id, Reservation.Status.CANCELLED)
+    if reservation.status != Reservation.Status.CANCELLED:
+        raise ReservationConflictError(reservation)
+    return reservation
+
+
+def expire_reservation(reservation_id: int) -> Reservation:
+    """Release a due reservation once; an early call returns unchanged PENDING."""
+    reservation = _transition_reservation(reservation_id, Reservation.Status.EXPIRED)
+    if reservation.status not in (Reservation.Status.PENDING, Reservation.Status.EXPIRED):
+        raise ReservationConflictError(reservation)
+    return reservation
+
+
 @transaction.atomic
 def create_reservation(
     product_id: int, quantity: int, idempotency_key: str

@@ -201,20 +201,6 @@ def test_zero_transition_rereads_final_state_or_missing(reservation, status):
             assert error.value.status == status
     assert balances(reservation) == before_stock
 
-
-@pytest.mark.parametrize('operation', [confirm_reservation, cancel_reservation])
-def test_caller_can_catch_expiry_conflict_inside_outer_transaction(reservation, operation):
-    Reservation.objects.filter(pk=reservation.pk).update(expires_at=timezone.now())
-    with transaction.atomic():
-        with pytest.raises(ReservationConflictError):
-            operation(reservation.pk)
-        # The exception is raised after the service savepoint was released.
-        assert not transaction.get_rollback()
-        assert balances(reservation) == (10, 2, 8)
-    reservation.refresh_from_db()
-    assert reservation.status == 'EXPIRED'
-
-
 def run_client(operation, reservation_id):
     try:
         with connections['default'].cursor() as cursor:
@@ -366,3 +352,71 @@ def test_clock_sampled_after_lock_wait(reservation, operation, locked_model):
     reservation.refresh_from_db()
     assert reservation.status == 'EXPIRED'
     assert balances(reservation) == (10, 2, 8)
+
+def snapshot_from_separate_connection():
+    def read_snapshot():
+        try:
+            return snapshot()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        return executor.submit(read_snapshot).result(timeout=10)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    'operation', [confirm_reservation, cancel_reservation],
+)
+def test_caught_expiry_conflict_commits_outer_transaction(
+    reservation, operation,
+):
+    assert connections['default'].vendor == 'postgresql'
+    Reservation.objects.filter(pk=reservation.pk).update(
+        expires_at=timezone.now() - timedelta(seconds=1),
+    )
+
+    with transaction.atomic():
+        with pytest.raises(ReservationConflictError) as error:
+            operation(reservation.pk)
+
+        assert error.value.status == 'EXPIRED'
+        assert error.value.reservation.pk == reservation.pk
+        assert not transaction.get_rollback()
+
+        reservation.refresh_from_db()
+        assert reservation.status == 'EXPIRED'
+        assert balances(reservation) == (10, 2, 8)
+        expected = snapshot()
+
+    assert connections['default'].get_autocommit()
+    assert snapshot_from_separate_connection() == expected
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize(
+    'operation', [confirm_reservation, cancel_reservation],
+)
+def test_uncaught_expiry_conflict_rolls_back_outer_transaction(
+    reservation, operation,
+):
+    assert connections['default'].vendor == 'postgresql'
+    Reservation.objects.filter(pk=reservation.pk).update(
+        expires_at=timezone.now() - timedelta(seconds=1),
+    )
+    before = snapshot()
+
+    with pytest.raises(ReservationConflictError) as error:
+        with transaction.atomic():
+            operation(reservation.pk)
+
+    assert error.value.status == 'EXPIRED'
+    assert error.value.reservation.pk == reservation.pk
+
+    reservation.refresh_from_db()
+    assert reservation.status == 'PENDING'
+    assert balances(reservation) == (10, 5, 5)
+    assert snapshot() == before
+
+    assert connections['default'].get_autocommit()
+    assert snapshot_from_separate_connection() == before

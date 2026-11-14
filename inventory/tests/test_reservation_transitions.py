@@ -130,7 +130,10 @@ def test_missing_reservation(operation):
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
-@pytest.mark.parametrize('failure', ['missing', 'insufficient', 'zero_rows', 'after_update'])
+@pytest.mark.parametrize(
+    'failure',
+    ['missing', 'insufficient', 'reserved_insufficient', 'zero_rows', 'after_update'],
+)
 @pytest.mark.parametrize('expired', [False, True])
 def test_stock_failure_rolls_back_everything(reservation, operation, failure, expired):
     Reservation.objects.filter(pk=reservation.pk).update(
@@ -140,6 +143,8 @@ def test_stock_failure_rolls_back_everything(reservation, operation, failure, ex
         Stock.objects.all().delete()
     elif failure == 'insufficient':
         Stock.objects.update(quantity=2, reserved_quantity=2)
+    elif failure == 'reserved_insufficient':
+        Stock.objects.update(quantity=10, reserved_quantity=2)
     before = snapshot()
     original_update = QuerySet.update
 

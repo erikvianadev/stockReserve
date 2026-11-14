@@ -76,9 +76,25 @@ def test_deadline_boundary(reservation, operation, offset):
             assert error.value.reservation.pk == reservation.pk
         else:
             result = operation(reservation.pk)
-            if offset > 0 and operation == expire_reservation:
-                assert result.status == 'PENDING'
-                assert snapshot() == before
+
+            if offset > 0:
+                if operation == expire_reservation:
+                    assert result.status == 'PENDING'
+                    assert snapshot() == before
+                else:
+                    expected_status, expected_balances = {
+                        confirm_reservation: ('CONFIRMED', (7, 2, 5)),
+                        cancel_reservation: ('CANCELLED', (10, 2, 8)),
+                    }[operation]
+
+                    assert result.pk == reservation.pk
+                    assert result.status == expected_status
+                    assert result.updated_at == now
+
+                    reservation.refresh_from_db()
+                    assert reservation.status == expected_status
+                    assert reservation.updated_at == now
+                    assert balances(reservation) == expected_balances
     reservation.refresh_from_db()
     if offset <= 0:
         assert reservation.status == 'EXPIRED'

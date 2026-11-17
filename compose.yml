@@ -11,10 +11,59 @@ services:
     volumes:
       - stockreserve_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U stockreserve_user -d stockreserve_db"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6380}:6379"
+    volumes:
+      - stockreserve_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  django: &app
+    build: .
+    env_file: .env
+    environment: &app_env
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      CELERY_BROKER_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  worker:
+    <<: *app
+    ports: []
+    command: ["celery", "-A", "config", "worker", "--loglevel=INFO", "--concurrency=2"]
+
+  beat:
+    <<: *app
+    ports: []
+    command: ["celery", "-A", "config", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+
+  tests:
+    <<: *app
+    ports: []
+    profiles: ["test"]
+    environment:
+      <<: *app_env
+      CELERY_BROKER_URL: redis://redis:6379/15
+      DB_TEST_NAME: test_stockreserve_celery
+    command: ["pytest", "-q", "--tb=short", "-m", "celery_redis"]
+
 volumes:
   stockreserve_pgdata:
+  stockreserve_redisdata:

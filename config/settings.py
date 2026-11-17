@@ -94,6 +94,7 @@ DATABASES = {
         "OPTIONS": {
             "connect_timeout": 5,
         },
+        "TEST": {"NAME": os.getenv('DB_TEST_NAME')},
     }
 }
 
@@ -142,3 +143,39 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Lifetime of newly created reservations; retries preserve the original expiry.
 RESERVATION_TTL_SECONDS = int(os.getenv("RESERVATION_TTL_SECONDS", "900"))
+
+CELERY_BROKER_URL = os.getenv('CELERY_BROKER_URL', 'redis://localhost:6380/0')
+CELERY_ACCEPT_CONTENT = ['json']
+CELERY_TASK_SERIALIZER = 'json'
+CELERY_TASK_IGNORE_RESULT = True
+CELERY_TIMEZONE = 'UTC'
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_REJECT_ON_WORKER_LOST = False
+CELERY_TASK_ACKS_ON_FAILURE_OR_TIMEOUT = True
+CELERY_BROKER_CONNECTION_TIMEOUT = 5
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    'visibility_timeout': 600,
+    'socket_connect_timeout': 5,
+    'socket_timeout': 5,
+}
+CELERY_TASK_DEFAULT_QUEUE = os.getenv('CELERY_TASK_DEFAULT_QUEUE', 'stockreserve')
+CELERY_BEAT_SCHEDULE = {
+    'expire-due-reservations': {
+        'task': 'inventory.tasks.dispatch_expired_reservations',
+        'schedule': 300.0,
+    },
+}
+
+LOGGING = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'formatters': {'console': {
+        'format': '{asctime} {levelname} {name} {message}', 'style': '{',
+    }},
+    'handlers': {'console': {'class': 'logging.StreamHandler', 'formatter': 'console'}},
+    'loggers': {
+        'inventory.tasks': {
+            'handlers': ['console'], 'level': 'INFO', 'propagate': False,
+        },
+    },
+}

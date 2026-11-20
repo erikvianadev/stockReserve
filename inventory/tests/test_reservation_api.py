@@ -40,7 +40,17 @@ def test_get_existing_reservation_returns_200():
     response = client.get(f'/api/reservations/{reservation.pk}/')
     reservation_after = Reservation.objects.get(pk=reservation.pk)
 
+    expected_fields = {
+        'id',
+        'product_id',
+        'quantity',
+        'status',
+        'expires_at'
+    }
+
     assert response.status_code == 200
+    assert set(response.data.keys()) == expected_fields
+    assert 'idempotency_key' not in response.data
     assert response.data['id'] == reservation.pk
     assert response.data['product_id'] == product.pk
     assert response.data['quantity'] == reservation_before.quantity

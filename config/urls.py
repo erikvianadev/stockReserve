@@ -16,7 +16,13 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path
+from inventory.views import ReservationDetailView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
+    path(
+        'api/reservations/<int:pk>/', 
+        ReservationDetailView.as_view(), 
+        name='reservation-detail'
+    ),
 ]

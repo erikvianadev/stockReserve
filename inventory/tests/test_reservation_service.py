@@ -13,6 +13,7 @@ from django.utils import timezone
 from inventory.models import Product, Reservation, Stock
 from inventory.services import (
     IdempotencyConflictError, InsufficientStockError, create_reservation,
+    create_reservation_with_result
 )
 
 pytestmark = pytest.mark.django_db
@@ -227,3 +228,146 @@ def test_concurrent_reservations(stock, scenario):
     assert stock.quantity == 10
     assert stock.reserved_quantity == 4 + (winner.quantity if winner.product_id == stock.product_id else 0)
     assert other_stock.reserved_quantity == (winner.quantity if winner.product_id == other.pk else 0)
+
+def test_create_reservation_with_result_returns_created_true(stock):
+    assert stock.quantity == 10
+    assert stock.reserved_quantity == 4
+    assert stock.available == 6
+
+    result = create_reservation_with_result(stock.product_id, 1, 'key-001')
+    reservation, created = result
+
+    assert isinstance(reservation, Reservation)
+    assert created is True
+    assert Reservation.objects.count() == 1
+    assert reservation.product_id == stock.product_id
+    assert reservation.quantity == 1
+    assert reservation.idempotency_key == 'key-001'
+    assert reservation.status == Reservation.Status.PENDING
+    stock.refresh_from_db()
+
+    assert stock.quantity == 10
+    assert stock.reserved_quantity == 5
+    assert stock.available == 5
+
+def test_create_reservation_with_result_returns_created_false(stock):
+    # Sua implementação
+    assert stock.quantity == 10
+    assert stock.reserved_quantity == 4
+    assert stock.available == 6
+
+    result_1 = create_reservation_with_result(stock.product_id, 1, 'key-002')
+    reservation_1, created_1 = result_1
+
+    assert isinstance(reservation_1, Reservation)
+    assert created_1 is True
+    assert Reservation.objects.count() == 1
+    assert reservation_1.product_id == stock.product_id
+    assert reservation_1.quantity == 1
+    assert reservation_1.idempotency_key == 'key-002'
+    assert reservation_1.status == Reservation.Status.PENDING
+
+    stock.refresh_from_db()
+
+    stock_after_first = (
+        stock.quantity,
+        stock.reserved_quantity,
+        stock.available,
+    )
+
+    result_2 = create_reservation_with_result(stock.product_id, 1, 'key-002')
+    reservation_2, created_2 = result_2
+
+    stock.refresh_from_db()
+
+    assert reservation_1.pk == reservation_2.pk
+    assert isinstance(reservation_2, Reservation)
+    assert created_2 is False
+    assert Reservation.objects.count() == 1
+    assert reservation_2.product_id == stock.product_id
+    assert reservation_2.quantity == 1
+    assert reservation_2.idempotency_key == 'key-002'
+    assert reservation_2.status == Reservation.Status.PENDING
+
+    assert stock.quantity == 10
+    assert stock.reserved_quantity == 5
+    assert stock.available == 5
+    assert stock_after_first == (10, 5, 5)
+
+
+def test_create_reservation_with_result_rejects_different_payload(stock):
+    reservation, created = create_reservation_with_result(stock.product_id, 1, 'key-003')
+    assert created is True
+    assert reservation.quantity == 1
+    assert Reservation.objects.count() == 1
+
+    stock.refresh_from_db()
+    stock_after_first = (
+        stock.quantity,
+        stock.reserved_quantity,
+        stock.available,
+    )
+
+    with pytest.raises(IdempotencyConflictError):
+        create_reservation_with_result(stock.product_id, 2, 'key-003')
+
+    stock.refresh_from_db()
+    assert Reservation.objects.count() == 1
+    assert (
+        stock.quantity,
+        stock.reserved_quantity,
+        stock.available,
+    ) == stock_after_first
+
+def run_reservation(product_id: int, quantity: int, idempotency_key: str, barrier: Barrier):
+    try:
+        barrier.wait(10)
+        return create_reservation_with_result(product_id, quantity, idempotency_key)
+    finally:
+        connections.close_all()
+
+@pytest.mark.django_db(transaction=True)
+def test_create_reservation_with_result_concurrent_same_key(stock):
+    barrier = Barrier(2)
+    original_create = Reservation.objects.create
+    insert_barrier = Barrier(2)
+
+    def synchronized_create(*args, **kwargs):
+        insert_barrier.wait(timeout=10)
+        return original_create(*args, **kwargs)
+
+    with patch.object(
+        Reservation.objects,
+        "create",
+        side_effect=synchronized_create
+    ):  
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = [
+                executor.submit(run_reservation, stock.product_id, 1, 'key-004', barrier),
+                executor.submit(run_reservation, stock.product_id, 1, 'key-004', barrier)
+            ]
+
+            result = [future.result() for future in futures]
+
+    stock.refresh_from_db()
+
+    assert stock.quantity == 10
+    assert stock.reserved_quantity == 5
+    assert stock.available == 5
+
+    assert len(result) == 2
+    reservation_1, created_1 = result[0]
+    reservation_2, created_2 = result[1]
+    assert reservation_1.pk == reservation_2.pk
+    assert {created_1, created_2} == {True, False}
+    assert Reservation.objects.count() == 1
+    assert reservation_1.product_id == stock.product_id
+    assert reservation_1.quantity == 1
+    assert reservation_1.idempotency_key == 'key-004'
+    assert reservation_1.status == Reservation.Status.PENDING
+    
+    assert reservation_2.product_id == stock.product_id
+    assert reservation_2.quantity == 1
+    assert reservation_2.idempotency_key == 'key-004'
+    assert reservation_2.status == Reservation.Status.PENDING
+    

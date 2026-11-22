@@ -11,3 +11,11 @@ class ReservationSerializer(serializers.ModelSerializer):
     class Meta:
         model = Reservation
         fields = ['id', 'product_id', 'quantity', 'status', 'expires_at']
+
+class ReservationCreateSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField(
+        min_value=1
+    )
+    quantity = serializers.IntegerField(
+        min_value=1
+    )

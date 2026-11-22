@@ -166,12 +166,10 @@ def expire_reservation(reservation_id: int) -> Reservation:
         raise ReservationConflictError(reservation)
     return reservation
 
-
 @transaction.atomic
-def create_reservation(
+def _create_reservation_internal(
     product_id: int, quantity: int, idempotency_key: str
-) -> Reservation:
-    """Reserve stock once per global key using PostgreSQL READ COMMITTED."""
+) -> tuple[Reservation, bool]:
     validate_amount(quantity)
     if type(product_id) is not int:
         raise TypeError("Product ID must be an integer.")
@@ -184,7 +182,7 @@ def create_reservation(
 
     existing = Reservation.objects.filter(idempotency_key=idempotency_key).first()
     if existing is not None:
-        return _check_reservation_payload(existing, product_id, quantity)
+        return (_check_reservation_payload(existing, product_id, quantity), False)
 
     ttl = settings.RESERVATION_TTL_SECONDS
     if type(ttl) is not int or ttl <= 0:
@@ -205,7 +203,7 @@ def create_reservation(
         existing = Reservation.objects.filter(idempotency_key=idempotency_key).first()
         if existing is None:
             raise
-        return _check_reservation_payload(existing, product_id, quantity)
+        return (_check_reservation_payload(existing, product_id, quantity), False)
 
     updated_rows = Stock.objects.alias(
         available_stock=F('quantity') - F('reserved_quantity')
@@ -220,4 +218,16 @@ def create_reservation(
         if not Stock.objects.filter(product_id=product_id).exists():
             raise Stock.DoesNotExist("Stock not found for the given product_id.")
         raise InsufficientStockError("Insufficient stock available for the requested amount.")
+    return (reservation, True)
+
+def create_reservation(
+    product_id: int, quantity: int, idempotency_key: str
+) -> Reservation:
+    """Reserve stock once per global key using PostgreSQL READ COMMITTED."""
+    reservation, _ = _create_reservation_internal(product_id, quantity, idempotency_key)
     return reservation
+
+def create_reservation_with_result(
+    product_id: int, quantity: int, idempotency_key: str
+) -> tuple[Reservation, bool]:
+    return _create_reservation_internal(product_id, quantity, idempotency_key)

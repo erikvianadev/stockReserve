@@ -6,7 +6,10 @@ from django.shortcuts import get_object_or_404
 
 from inventory.models import Reservation, Stock
 from inventory.serializers import ReservationSerializer, ReservationCreateSerializer
-from inventory.services import create_reservation_with_result, IdempotencyConflictError, InsufficientStockError
+from inventory.services import (
+    create_reservation_with_result, IdempotencyConflictError, InsufficientStockError,
+    confirm_reservation, ReservationConflictError, ReservationStockError, cancel_reservation
+    )
 
 
 class ReservationDetailView(APIView):
@@ -75,4 +78,70 @@ class ReservationCreateView(APIView):
 
         return Response(
             output_serializer.data, status=response_status
+        )
+
+class ReservationConfirmView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+
+        try:
+            reservation = confirm_reservation(pk)
+        except Reservation.DoesNotExist:
+            return Response(
+                {'detail': 'Reservation not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        except ReservationConflictError as exc:
+            return Response(
+                {
+                    'detail': 'Reservation cannot be confirmed.',
+                    'current_status': exc.status
+                 },
+                 status=status.HTTP_409_CONFLICT
+            )
+        except ReservationStockError:
+            return Response(
+                {'detail': 'Unable to complete the reservation operation.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        output_serializer = ReservationSerializer(reservation)
+
+        return Response(
+            output_serializer.data,
+            status=status.HTTP_200_OK
+        )
+    
+class ReservationCancelView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+
+        try:
+            reservation = cancel_reservation(pk)
+        except Reservation.DoesNotExist:
+            return Response(
+                {'detail': 'Reservation not found.'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        except ReservationConflictError as exc:
+            return Response(
+                {
+                    'detail': 'Reservation cannot be cancelled.',
+                    'current_status': exc.status
+                 },
+                 status=status.HTTP_409_CONFLICT
+            )
+        except ReservationStockError:
+            return Response(
+                {'detail': 'Unable to complete the reservation operation.'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+
+        output_serializer = ReservationSerializer(reservation)
+
+        return Response(
+            output_serializer.data,
+            status=status.HTTP_200_OK
         )

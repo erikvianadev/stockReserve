@@ -16,7 +16,10 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path
-from inventory.views import ReservationDetailView, ReservationCreateView
+from inventory.views import (
+    ReservationDetailView, ReservationCreateView, 
+    ReservationConfirmView, ReservationCancelView
+    )
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -29,5 +32,15 @@ urlpatterns = [
         'api/reservations/',
         ReservationCreateView.as_view(),
         name='reservation-create'
+    ),
+    path(
+        'api/reservations/<int:pk>/confirm/',
+        ReservationConfirmView.as_view(),
+        name='reservation-confirm'
+    ),
+    path(
+        'api/reservations/<int:pk>/cancel/',
+        ReservationCancelView.as_view(),
+        name='reservation-cancel'
     )
 ]

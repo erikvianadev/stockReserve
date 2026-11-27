@@ -33,7 +33,7 @@ jobs:
       DB_PASSWORD: test_password
       DB_HOST: localhost
       DB_PORT: "5432"
-      DJANGO_SECRET_KEY: ci-only-test-secret-key
+      DJANGO_SECRET_KEY: "stockreserve-ci-only-nonproduction-key-2026-0123456789"
       DJANGO_DEBUG: "False"
 
     steps:

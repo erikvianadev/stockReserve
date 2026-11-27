@@ -234,13 +234,15 @@ def test_cancel_reservation_stock_error_returns_500():
 
 
 @pytest.mark.parametrize(
-    'user_kind, expected_detail',
+    'user_kind, expected_status, expected_detail',
     [
-        ('anonymous', 'Authentication credentials were not provided.'),
-        ('regular', 'You do not have permission to perform this action.'),
+        ('anonymous', 401, 'Authentication credentials were not provided.'),
+        ('regular', 403, 'You do not have permission to perform this action.'),
     ],
 )
-def test_user_without_permission_cannot_cancel_reservation(user_kind, expected_detail):
+def test_user_without_permission_cannot_cancel_reservation(
+    user_kind, expected_status, expected_detail,
+):
     factory = APIRequestFactory()
     request = factory.post(reverse('reservation-cancel', kwargs={'pk': 42}))
 
@@ -256,5 +258,5 @@ def test_user_without_permission_cannot_cancel_reservation(user_kind, expected_d
         response = ReservationCancelView.as_view()(request, pk=42)
 
     mock_cancel.assert_not_called()
-    assert response.status_code == 403
+    assert response.status_code == expected_status
     assert response.data['detail'] == expected_detail

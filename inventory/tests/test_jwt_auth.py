@@ -7,9 +7,188 @@ from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from rest_framework_simplejwt.tokens import AccessToken
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.tokens import AccessToken, RefreshToken, UntypedToken
 
 from inventory.models import Product, Reservation, Stock
+
+
+def jwt_session(username, *, is_staff=False):
+    password = 'jwt-logout-password'
+    user = get_user_model().objects.create_user(
+        username=username,
+        password=password,
+        is_staff=is_staff,
+    )
+    client = APIClient()
+    response = client.post(
+        reverse('authenticate'),
+        {'username': username, 'password': password},
+        format='json',
+    )
+    assert response.status_code == 200
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access']}")
+    return client, user, response.data['access'], response.data['refresh']
+
+
+@pytest.mark.django_db
+def test_logout_is_idempotent_for_authenticated_non_staff_user():
+    client, _, _, refresh = jwt_session('logout_regular_user')
+
+    first_response = client.post(
+        reverse('logout'), {'refresh': refresh}, format='json',
+    )
+    second_response = client.post(
+        reverse('logout'), {'refresh': refresh}, format='json',
+    )
+
+    assert first_response.status_code == 204
+    assert first_response.content == b''
+    assert second_response.status_code == 204
+    assert second_response.content == b''
+
+    jti = UntypedToken(refresh)['jti']
+    assert BlacklistedToken.objects.filter(token__jti=jti).count() == 1
+
+    refresh_response = APIClient().post(
+        reverse('refresh-token'), {'refresh': refresh}, format='json',
+    )
+    assert refresh_response.status_code == 401
+    assert 'access' not in refresh_response.data
+
+
+@pytest.mark.django_db
+def test_logout_does_not_invalidate_previously_issued_access_token(
+    reservation_and_stock,
+):
+    reservation, _ = reservation_and_stock
+    client, _, _, refresh = jwt_session(
+        'logout_staff_user', is_staff=True,
+    )
+
+    logout_response = client.post(
+        reverse('logout'), {'refresh': refresh}, format='json',
+    )
+    reservation_response = client.get(
+        reverse('reservation-detail', kwargs={'pk': reservation.pk}),
+    )
+
+    assert logout_response.status_code == 204
+    assert reservation_response.status_code == 200
+    assert reservation_response.data['id'] == reservation.pk
+
+
+@pytest.mark.django_db
+def test_logout_cannot_revoke_another_users_refresh_token():
+    client, _, _, _ = jwt_session('logout_token_owner')
+    _, _, _, other_refresh = jwt_session('logout_other_owner')
+    jti = UntypedToken(other_refresh)['jti']
+
+    response = client.post(
+        reverse('logout'), {'refresh': other_refresh}, format='json',
+    )
+
+    assert response.status_code == 403
+    assert not BlacklistedToken.objects.filter(token__jti=jti).exists()
+
+    refresh_response = APIClient().post(
+        reverse('refresh-token'), {'refresh': other_refresh}, format='json',
+    )
+    assert refresh_response.status_code == 200
+    assert 'access' in refresh_response.data
+
+
+@pytest.mark.django_db
+def test_logout_rejects_refresh_token_with_tampered_signature():
+    client, _, _, refresh = jwt_session('logout_tampered_signature')
+    header, payload, signature = refresh.split('.')
+    replacement = 'A' if signature[0] != 'A' else 'B'
+    tampered_refresh = '.'.join((header, payload, replacement + signature[1:]))
+    jti = UntypedToken(refresh)['jti']
+
+    response = client.post(
+        reverse('logout'), {'refresh': tampered_refresh}, format='json',
+    )
+
+    assert response.status_code == 400
+    assert not BlacklistedToken.objects.filter(token__jti=jti).exists()
+
+
+@pytest.mark.django_db
+def test_logout_returns_forbidden_for_another_users_blacklisted_refresh_token():
+    owner_client, _, _, refresh = jwt_session('logout_blacklist_owner')
+    requester_client, _, _, _ = jwt_session('logout_blacklist_requester')
+    jti = UntypedToken(refresh)['jti']
+
+    owner_response = owner_client.post(
+        reverse('logout'), {'refresh': refresh}, format='json',
+    )
+    requester_response = requester_client.post(
+        reverse('logout'), {'refresh': refresh}, format='json',
+    )
+
+    assert owner_response.status_code == 204
+    assert requester_response.status_code == 403
+    assert BlacklistedToken.objects.filter(token__jti=jti).count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('payload', [
+    {},
+    {'refresh': None},
+    {'refresh': 123},
+    {'refresh': []},
+    {'refresh': 'not-a-refresh-token'},
+])
+def test_logout_rejects_missing_wrong_type_or_malformed_refresh(payload):
+    client, _, _, _ = jwt_session('logout_bad_refresh')
+
+    response = client.post(reverse('logout'), payload, format='json')
+
+    assert response.status_code == 400
+
+
+@pytest.mark.django_db
+def test_logout_rejects_expired_or_wrong_type_refresh_token():
+    client, user, _, _ = jwt_session('logout_expired_refresh')
+    expired_refresh = RefreshToken.for_user(user)
+    expired_refresh.set_exp(lifetime=timedelta(seconds=-1))
+    access_token = AccessToken.for_user(user)
+
+    expired_response = client.post(
+        reverse('logout'), {'refresh': str(expired_refresh)}, format='json',
+    )
+    wrong_type_response = client.post(
+        reverse('logout'), {'refresh': str(access_token)}, format='json',
+    )
+
+    assert expired_response.status_code == 400
+    assert wrong_type_response.status_code == 400
+    assert not BlacklistedToken.objects.filter(
+        token__jti=expired_refresh['jti'],
+    ).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('token_kind', ['missing', 'invalid', 'expired'])
+def test_logout_requires_a_valid_access_token(token_kind):
+    client, user, _, refresh = jwt_session('logout_access_auth')
+    if token_kind == 'missing':
+        client.credentials()
+    elif token_kind == 'invalid':
+        client.credentials(HTTP_AUTHORIZATION='Bearer invalid-access-token')
+    else:
+        expired_access = AccessToken.for_user(user)
+        expired_access.set_exp(lifetime=timedelta(seconds=-1))
+        client.credentials(HTTP_AUTHORIZATION=f'Bearer {expired_access}')
+
+    response = client.post(
+        reverse('logout'), {'refresh': refresh}, format='json',
+    )
+
+    assert response.status_code == 401
+    jti = UntypedToken(refresh)['jti']
+    assert not BlacklistedToken.objects.filter(token__jti=jti).exists()
 
 
 @pytest.mark.django_db

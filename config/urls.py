@@ -18,7 +18,7 @@ from django.contrib import admin
 from django.urls import path
 from inventory.views import (
     ReservationDetailView, ReservationCreateView, 
-    ReservationConfirmView, ReservationCancelView
+    ReservationConfirmView, ReservationCancelView, LogoutView
     )
 from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
@@ -53,5 +53,10 @@ urlpatterns = [
         'api/auth/token/refresh/',
         TokenRefreshView.as_view(),
         name='refresh-token'
+    ),
+    path(
+        'api/auth/logout/',
+        LogoutView.as_view(),
+        name='logout'
     )
 ]

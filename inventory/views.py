@@ -1,8 +1,14 @@
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAdminUser
+from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.settings import api_settings
+from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
+from rest_framework_simplejwt.tokens import RefreshToken, UntypedToken
 
 from inventory.models import Reservation, Stock
 from inventory.serializers import ReservationSerializer, ReservationCreateSerializer
@@ -10,6 +16,72 @@ from inventory.services import (
     create_reservation_with_result, IdempotencyConflictError, InsufficientStockError,
     confirm_reservation, ReservationConflictError, ReservationStockError, cancel_reservation
     )
+
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(trim_whitespace=False)
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        refresh_value = serializer.validated_data['refresh']
+
+        try:
+            validated_token = UntypedToken(refresh_value)
+        except (TokenError, KeyError, TypeError, ValueError, OverflowError):
+            return Response(
+                {'detail': 'Refresh token is invalid or expired.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if validated_token.get(api_settings.TOKEN_TYPE_CLAIM) != RefreshToken.token_type:
+            return Response(
+                {'detail': 'Refresh token is invalid or expired.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user_id_claim = api_settings.USER_ID_CLAIM
+        token_user_value = validated_token.get(user_id_claim)
+        jti = validated_token.get(api_settings.JTI_CLAIM)
+        if token_user_value is None or not isinstance(jti, str) or not jti:
+            return Response(
+                {'detail': 'Refresh token is invalid or expired.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            user_model = get_user_model()
+            token_user_id = user_model._meta.get_field(
+                api_settings.USER_ID_FIELD
+            ).to_python(token_user_value)
+        except (DjangoValidationError, TypeError, ValueError, OverflowError):
+            return Response(
+                {'detail': 'Refresh token is invalid or expired.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if token_user_id != getattr(request.user, api_settings.USER_ID_FIELD):
+            return Response(
+                {'detail': 'Refresh token does not belong to the authenticated user.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        try:
+            refresh_token = RefreshToken(refresh_value)
+        except TokenError:
+            if BlacklistedToken.objects.filter(token__jti=jti).exists():
+                return Response(status=status.HTTP_204_NO_CONTENT)
+            return Response(
+                {'detail': 'Refresh token is invalid or expired.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        refresh_token.blacklist()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ReservationDetailView(APIView):

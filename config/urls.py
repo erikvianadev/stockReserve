@@ -18,8 +18,9 @@ from django.contrib import admin
 from django.urls import path
 from inventory.views import (
     ReservationDetailView, ReservationCreateView, 
-    ReservationConfirmView, ReservationCancelView
+    ReservationConfirmView, ReservationCancelView, LogoutView
     )
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -42,5 +43,20 @@ urlpatterns = [
         'api/reservations/<int:pk>/cancel/',
         ReservationCancelView.as_view(),
         name='reservation-cancel'
+    ),
+    path(
+        'api/auth/token/',
+        TokenObtainPairView.as_view(),
+        name='authenticate'
+    ),
+    path(
+        'api/auth/token/refresh/',
+        TokenRefreshView.as_view(),
+        name='refresh-token'
+    ),
+    path(
+        'api/auth/logout/',
+        LogoutView.as_view(),
+        name='logout'
     )
 ]

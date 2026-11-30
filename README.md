@@ -28,7 +28,7 @@ StockReserve models these transitions explicitly and coordinates database writes
 | Testing | Model, service, HTTP, database integration, concurrency, and Celery task tests; opt-in live Redis/worker integration tests |
 | Continuous integration | GitHub Actions workflow with PostgreSQL 16 and Python 3.12 for pull requests targeting `stock/service` |
 
-**Project status:** under active development. The four reservation endpoints and initial CI pipeline are implemented. JWT authentication, a complete API authorization contract, OpenAPI/Swagger documentation, CD, and a production deployment are **not yet implemented**.
+**Project status:** under active development. The reservation endpoints, JWT authentication and refresh-token logout, and initial CI pipeline are implemented. OpenAPI/Swagger documentation, CD, and a production deployment are **not yet implemented**.
 
 ## Architecture at a Glance
 
@@ -110,7 +110,7 @@ More detail: [reservation transitions](docs/RES-003.md) and [automatic expiratio
 
 ## REST API
 
-All four endpoints currently use DRF's `IsAdminUser` permission class. An authenticated staff/admin user is required. JWT authentication is **not implemented**.
+Reservation endpoints use DRF's `IsAdminUser` permission class and require an authenticated staff/admin user. JWT authentication uses Simple JWT; logout requires an authenticated user but does not require staff status.
 
 | Method | Route | Purpose | Main success response |
 | --- | --- | --- | --- |
@@ -118,6 +118,11 @@ All four endpoints currently use DRF's `IsAdminUser` permission class. An authen
 | `GET` | `/api/reservations/{id}/` | Retrieve a reservation | `200` |
 | `POST` | `/api/reservations/{id}/confirm/` | Confirm a pending reservation | `200` |
 | `POST` | `/api/reservations/{id}/cancel/` | Cancel a pending reservation | `200` |
+| `POST` | `/api/auth/token/` | Obtain an access and refresh token pair | `200` |
+| `POST` | `/api/auth/token/refresh/` | Obtain a new access token from a refresh token | `200` |
+| `POST` | `/api/auth/logout/` | Revoke the authenticated user's refresh token | `204` |
+
+Logout requires a valid access token in the `Authorization: Bearer` header and a refresh token in the JSON `refresh` field. Repeating logout with the same still-valid refresh token returns `204`; revoking a refresh token does not invalidate access tokens that were already issued.
 
 ### Create a reservation
 

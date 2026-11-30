@@ -104,7 +104,7 @@ def test_anonymous_user_cannot_get_reservation():
 
     response = client.get(f'/api/reservations/{reservation.pk}/')
 
-    assert response.status_code == 403
+    assert response.status_code == 401
 
 @pytest.mark.django_db
 def test_regular_user_cannot_get_reservation():
@@ -361,19 +361,31 @@ class TestCreateReservation:
         assert Reservation.objects.count() == 0
         assert reservation_api_snapshot() == before
 
-    @pytest.mark.parametrize('user_kind', ['anonymous', 'regular', 'inactive_admin'])
-    def test_unauthorized_user_returns_403_without_changes(self, payload, user_kind):
+    @pytest.mark.parametrize(
+        'user_kind, expected_status',
+        [('anonymous', 401), ('regular', 403), ('inactive_admin', 401)],
+    )
+    def test_denied_reservation_creation_leaves_state_unchanged(
+        self, payload, user_kind, expected_status,
+    ):
         client = APIClient()
         if user_kind != 'anonymous':
-            user = get_user_model().objects.create_user(
-                username='unauthorized_user',
+            credentials = {
+                'username': 'unauthorized_user',
+                'password': 'reservation-test-password',
+            }
+            get_user_model().objects.create_user(
+                **credentials,
                 is_staff=user_kind == 'inactive_admin',
                 is_active=user_kind != 'inactive_admin',
-                password='reservation-test-password',
             )
-            # Exercise SessionAuthentication rather than bypassing it: inactive
-            # users must be rejected by the authentication backend itself.
-            client.force_login(user)
+            login_response = client.post(reverse('authenticate'), credentials, format='json')
+            if user_kind == 'inactive_admin':
+                assert login_response.status_code == 401
+                assert 'access' not in login_response.data
+            else:
+                assert login_response.status_code == 200
+                client.credentials(HTTP_AUTHORIZATION=f"Bearer {login_response.data['access']}")
         before = reservation_api_snapshot()
 
         response = client.post(
@@ -381,7 +393,7 @@ class TestCreateReservation:
             HTTP_IDEMPOTENCY_KEY='unauthorized-key',
         )
 
-        assert response.status_code == 403
+        assert response.status_code == expected_status
         assert Reservation.objects.count() == 0
         assert reservation_api_snapshot() == before
 

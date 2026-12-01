@@ -5,7 +5,14 @@ from django.urls import resolve, reverse
 from rest_framework.test import APIClient
 
 from config.urls import DocumentedTokenObtainPairView, DocumentedTokenRefreshView
+import pytest
 
+@pytest.fixture(autouse=True)
+def allow_localhost_for_openapi_tests(settings):
+    settings.ALLOWED_HOSTS = [
+        *settings.ALLOWED_HOSTS,
+        'localhost',
+    ]
 
 EXPECTED_RESPONSES = {
     '/api/reservations/': {

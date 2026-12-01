@@ -9,9 +9,23 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.token_blacklist.models import BlacklistedToken
 from rest_framework_simplejwt.tokens import RefreshToken, UntypedToken
+from drf_spectacular.utils import (
+    extend_schema,
+    OpenApiParameter,
+    OpenApiResponse,
+)
 
 from inventory.models import Reservation, Stock
-from inventory.serializers import ReservationSerializer, ReservationCreateSerializer
+from inventory.serializers import (
+    DetailErrorSerializer,
+    RefreshTokenValidationErrorSerializer,
+    ReservationCreateSerializer,
+    ReservationCreateValidationErrorSerializer,
+    ReservationSerializer,
+    ReservationTransitionConflictSerializer,
+    JWTAuthenticationErrorSerializer,
+)
+from inventory.openapi_schemas import OpenApiAnyOf
 from inventory.services import (
     create_reservation_with_result, IdempotencyConflictError, InsufficientStockError,
     confirm_reservation, ReservationConflictError, ReservationStockError, cancel_reservation
@@ -24,6 +38,43 @@ class LogoutSerializer(serializers.Serializer):
 
 class LogoutView(APIView):
     permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        summary='Logout and revoke refresh token',
+        description=(
+            'Revokes the authenticated user’s refresh token. '
+            'Repeated logout requests with the same valid, already '
+            'revoked refresh token return 204. '
+            'Previously issued access tokens remain valid until '
+            'expiration, subject to user authentication and permissions.'
+        ),
+        request=LogoutSerializer,
+        responses={
+            204: OpenApiResponse(
+                description='Refresh token revoked. No response body.'
+            ),
+            400: OpenApiResponse(
+                response=OpenApiAnyOf(
+                    component_name='LogoutBadRequest',
+                    serializers=[
+                        DetailErrorSerializer,
+                        RefreshTokenValidationErrorSerializer,
+                    ],
+                ),
+                description='Missing, malformed, expired or invalid refresh token.'
+            ),
+            401: OpenApiResponse(
+                response=JWTAuthenticationErrorSerializer,
+                description='Valid access token required.'
+            ),
+            403: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Refresh token belongs to another user.'
+            ),
+        },
+        tags=['Authentication'],
+    )
+
 
     def post(self, request):
         serializer = LogoutSerializer(data=request.data)
@@ -87,6 +138,33 @@ class LogoutView(APIView):
 class ReservationDetailView(APIView):
     permission_classes = [IsAdminUser]
 
+    @extend_schema(
+        summary='Retrieve a reservation',
+        description=(
+            'Returns the details of an existing reservation. '
+            'Requires an authenticated administrator.'
+        ),
+        responses={
+            200: OpenApiResponse(
+                response=ReservationSerializer,
+                description='Reservation details.',
+            ),
+            401: OpenApiResponse(
+                response=JWTAuthenticationErrorSerializer,
+                description='Authentication required.'
+            ),
+            403: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Administrator permission required.'
+            ),
+            404: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Reservation not found.'
+            ),
+        },
+        tags=['Reservations'],
+    )
+
     def get(self, request, pk):
         reservation = get_object_or_404(Reservation, pk=pk)
         serializer = ReservationSerializer(reservation)
@@ -95,6 +173,66 @@ class ReservationDetailView(APIView):
 
 class ReservationCreateView(APIView):
     permission_classes = [IsAdminUser]
+
+    @extend_schema(
+            summary='Create a reservation',
+            description=(
+                'Creates a reservation for available inventory. '
+                'Repeated requests with the same idempotency key and payload '
+                'return the existing reservation without reserving stock twice. '
+            ),
+            request=ReservationCreateSerializer,
+            parameters=[
+                OpenApiParameter(
+                    name='Idempotency-Key',
+                    type=str,
+                    location=OpenApiParameter.HEADER,
+                    required=True,
+                    description=(
+                        'Required non-blank idempotency key, maximum 255 characters. '
+                        'Reusing the same key with the same payload returns the existing '
+                        'reservation; reusing it with a different payload returns 409.'
+                    ),
+                ),
+            ],
+            responses={
+                201: OpenApiResponse(
+                    response=ReservationSerializer,
+                    description='Reservation created.',
+                ),
+                200: OpenApiResponse(
+                    response=ReservationSerializer,
+                    description='Existing reservation returned for an idempotent request.',
+                ),
+                400: OpenApiResponse(
+                    response=OpenApiAnyOf(
+                        component_name='ReservationCreateBadRequest',
+                        serializers=[
+                            DetailErrorSerializer,
+                            ReservationCreateValidationErrorSerializer,
+                        ],
+                    ),
+                    description='Invalid request or idempotency key.',
+                ),
+                401: OpenApiResponse(
+                    response=JWTAuthenticationErrorSerializer,
+                    description='Authentication required.',
+                ),
+                403: OpenApiResponse(
+                    response=DetailErrorSerializer,
+                    description='Administrator permission required.',
+                ),
+                404: OpenApiResponse(
+                    response=DetailErrorSerializer,
+                    description='Product stock not found.',
+                ),
+                409: OpenApiResponse(
+                    response=DetailErrorSerializer,
+                    description='Stock or idempotency conflict.',
+                ),
+            },
+            tags=['Reservations'],
+    )
 
     def post(self, request):
         idempotency_key = request.headers.get('Idempotency-Key')
@@ -155,6 +293,45 @@ class ReservationCreateView(APIView):
 class ReservationConfirmView(APIView):
     permission_classes = [IsAdminUser]
 
+    @extend_schema(
+        summary='Confirm a reservation',
+        description=(
+            'Confirms a pending reservation, consuming physical and reserved stock. '
+            'Confirming an already confirmed reservation is idempotent and returns 200. '
+            'Incompatible transitions return 409. '
+            'If a pending reservation is expired, the operation returns 409 '
+            'and persists its expiration, releasing reserved stock.'
+        ),
+        request=None,
+        responses={
+            200: OpenApiResponse(
+                response=ReservationSerializer,
+                description='Reservation confirmed.',
+            ),
+            401: OpenApiResponse(
+                response=JWTAuthenticationErrorSerializer,
+                description='Authentication required.',
+            ),
+            403: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Administrator permission required.',
+            ),
+            404: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Reservation not found.',
+            ),
+            409: OpenApiResponse(
+                response=ReservationTransitionConflictSerializer,
+                description='Reservation state conflict.'
+            ),
+            500: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Internal stock inconsistency.',
+            ),
+        },
+        tags=['Reservations'],
+    )
+
     def post(self, request, pk):
 
         try:
@@ -187,6 +364,47 @@ class ReservationConfirmView(APIView):
     
 class ReservationCancelView(APIView):
     permission_classes = [IsAdminUser]
+
+    @extend_schema(
+        summary='Cancel a reservation',
+        description=(
+            'Cancels a pending reservation, releasing reserved stock '
+            'without changing physical inventory. '
+            'Cancelling an already cancelled reservation is idempotent '
+            'and returns 200 without additional stock changes. '
+            'Incompatible transitions return 409. '
+            'If a pending reservation is expired, the operation returns '
+            '409 and persists its expiration, releasing reserved stock.'
+        ),
+        request=None,
+        responses={
+            200: OpenApiResponse(
+                response=ReservationSerializer,
+                description='Reservation cancelled.',
+            ),
+            401: OpenApiResponse(
+                response=JWTAuthenticationErrorSerializer,
+                description='Authentication required.',
+            ),
+            403: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Administrator permission required.',
+            ),
+            404: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Reservation not found.',
+            ),
+            409: OpenApiResponse(
+                response=ReservationTransitionConflictSerializer,
+                description='Reservation state conflict.'
+            ),
+            500: OpenApiResponse(
+                response=DetailErrorSerializer,
+                description='Internal stock inconsistency.',
+            ),
+        },
+        tags=['Reservations'],
+    )
 
     def post(self, request, pk):
 

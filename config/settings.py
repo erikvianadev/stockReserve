@@ -49,6 +49,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'inventory',
     'rest_framework_simplejwt.token_blacklist',
+    'drf_spectacular',
 ]
 
 MIDDLEWARE = [
@@ -122,6 +123,21 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ],
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'StockReserve API',
+    'DESCRIPTION': (
+        'REST API for inventory reservations, stock consistency, '
+        'idempotency, and reservation lifecycle management. '
+        'Authentication is provided through JWT.'
+    ),
+    'VERSION': '0.1.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'ENUM_NAME_OVERRIDES': {
+        'ReservationStatusEnum': 'inventory.models.Reservation.Status',
+    },
 }
 
 SIMPLE_JWT = {

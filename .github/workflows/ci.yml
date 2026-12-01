@@ -53,5 +53,10 @@ jobs:
       - name: Django system checks
         run: python manage.py check
 
+      - name: Validate and verify OpenAPI schema
+        run: |
+          python manage.py spectacular --format openapi --validate --fail-on-warn --file "$RUNNER_TEMP/schema.yaml"
+          diff -u schema.yaml "$RUNNER_TEMP/schema.yaml"
+
       - name: Run tests
         run: python -m pytest -v

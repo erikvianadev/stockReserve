@@ -1,0 +1,552 @@
+openapi: 3.0.3
+info:
+  title: StockReserve API
+  version: 0.1.0
+  description: REST API for inventory reservations, stock consistency, idempotency,
+    and reservation lifecycle management. Authentication is provided through JWT.
+paths:
+  /api/auth/logout/:
+    post:
+      operationId: auth_logout_create
+      description: Revokes the authenticated user’s refresh token. Repeated logout
+        requests with the same valid, already revoked refresh token return 204. Previously
+        issued access tokens remain valid until expiration, subject to user authentication
+        and permissions.
+      summary: Logout and revoke refresh token
+      tags:
+      - Authentication
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Logout'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/Logout'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Logout'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: Refresh token revoked. No response body.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutBadRequest'
+          description: Missing, malformed, expired or invalid refresh token.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWTAuthenticationError'
+          description: Valid access token required.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Refresh token belongs to another user.
+  /api/auth/token/:
+    post:
+      operationId: auth_token_create
+      description: Validates user credentials and returns an access and refresh token
+        pair. Invalid credentials are rejected.
+      summary: Obtain JWT token pair
+      tags:
+      - Authentication
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenObtainPair'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenObtainPair'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TokenObtainPair'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenObtainPair'
+          description: Access and refresh tokens issued.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenObtainBadRequest'
+          description: Malformed request or credential fields failed validation.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Credentials are invalid or the account is inactive.
+  /api/auth/token/refresh/:
+    post:
+      operationId: auth_token_refresh_create
+      description: Validates a refresh token and returns a new access token. Refresh-token
+        rotation is enabled, so a new refresh token is also returned and the submitted
+        token is blacklisted.
+      summary: Refresh JWT token pair
+      tags:
+      - Authentication
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TokenRefresh'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TokenRefresh'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TokenRefresh'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefresh'
+          description: A new access token and rotated refresh token.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenRefreshBadRequest'
+          description: Malformed request or refresh field failed validation.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailCodeError'
+          description: The refresh token is invalid, expired or revoked, or its user
+            is inactive.
+  /api/reservations/:
+    post:
+      operationId: reservations_create
+      description: 'Creates a reservation for available inventory. Repeated requests
+        with the same idempotency key and payload return the existing reservation
+        without reserving stock twice. '
+      summary: Create a reservation
+      parameters:
+      - in: header
+        name: Idempotency-Key
+        schema:
+          type: string
+        description: Required non-blank idempotency key, maximum 255 characters. Reusing
+          the same key with the same payload returns the existing reservation; reusing
+          it with a different payload returns 409.
+        required: true
+      tags:
+      - Reservations
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReservationCreate'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ReservationCreate'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ReservationCreate'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reservation'
+          description: Reservation created.
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reservation'
+          description: Existing reservation returned for an idempotent request.
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationCreateBadRequest'
+          description: Invalid request or idempotency key.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWTAuthenticationError'
+          description: Authentication required.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Administrator permission required.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Product stock not found.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Stock or idempotency conflict.
+  /api/reservations/{id}/:
+    get:
+      operationId: reservations_retrieve
+      description: Returns the details of an existing reservation. Requires an authenticated
+        administrator.
+      summary: Retrieve a reservation
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Reservations
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reservation'
+          description: Reservation details.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWTAuthenticationError'
+          description: Authentication required.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Administrator permission required.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Reservation not found.
+  /api/reservations/{id}/cancel/:
+    post:
+      operationId: reservations_cancel_create
+      description: Cancels a pending reservation, releasing reserved stock without
+        changing physical inventory. Cancelling an already cancelled reservation is
+        idempotent and returns 200 without additional stock changes. Incompatible
+        transitions return 409. If a pending reservation is expired, the operation
+        returns 409 and persists its expiration, releasing reserved stock.
+      summary: Cancel a reservation
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Reservations
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reservation'
+          description: Reservation cancelled.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWTAuthenticationError'
+          description: Authentication required.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Administrator permission required.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Reservation not found.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationTransitionConflict'
+          description: Reservation state conflict.
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Internal stock inconsistency.
+  /api/reservations/{id}/confirm/:
+    post:
+      operationId: reservations_confirm_create
+      description: Confirms a pending reservation, consuming physical and reserved
+        stock. Confirming an already confirmed reservation is idempotent and returns
+        200. Incompatible transitions return 409. If a pending reservation is expired,
+        the operation returns 409 and persists its expiration, releasing reserved
+        stock.
+      summary: Confirm a reservation
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - Reservations
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reservation'
+          description: Reservation confirmed.
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWTAuthenticationError'
+          description: Authentication required.
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Administrator permission required.
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Reservation not found.
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReservationTransitionConflict'
+          description: Reservation state conflict.
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DetailError'
+          description: Internal stock inconsistency.
+components:
+  schemas:
+    DetailCodeError:
+      type: object
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+      required:
+      - detail
+    DetailError:
+      type: object
+      properties:
+        detail:
+          type: string
+      required:
+      - detail
+    JWTAuthenticationError:
+      type: object
+      properties:
+        detail:
+          type: string
+        code:
+          type: string
+        messages:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenValidationMessage'
+      required:
+      - detail
+    Logout:
+      type: object
+      properties:
+        refresh:
+          type: string
+      required:
+      - refresh
+    LogoutBadRequest:
+      anyOf:
+      - $ref: '#/components/schemas/DetailError'
+      - $ref: '#/components/schemas/RefreshTokenValidationError'
+    RefreshTokenValidationError:
+      type: object
+      properties:
+        refresh:
+          type: array
+          items:
+            type: string
+    Reservation:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        product_id:
+          type: integer
+          readOnly: true
+        quantity:
+          type: integer
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/ReservationStatusEnum'
+          readOnly: true
+        expires_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - expires_at
+      - id
+      - product_id
+      - quantity
+      - status
+    ReservationCreate:
+      type: object
+      properties:
+        product_id:
+          type: integer
+          minimum: 1
+        quantity:
+          type: integer
+          minimum: 1
+      required:
+      - product_id
+      - quantity
+    ReservationCreateBadRequest:
+      anyOf:
+      - $ref: '#/components/schemas/DetailError'
+      - $ref: '#/components/schemas/ReservationCreateValidationError'
+    ReservationCreateValidationError:
+      type: object
+      properties:
+        product_id:
+          type: array
+          items:
+            type: string
+        quantity:
+          type: array
+          items:
+            type: string
+    ReservationStatusEnum:
+      enum:
+      - PENDING
+      - CONFIRMED
+      - CANCELLED
+      - EXPIRED
+      type: string
+      description: |-
+        * `PENDING` - Pending
+        * `CONFIRMED` - Confirmed
+        * `CANCELLED` - Cancelled
+        * `EXPIRED` - Expired
+    ReservationTransitionConflict:
+      type: object
+      properties:
+        detail:
+          type: string
+        current_status:
+          $ref: '#/components/schemas/ReservationStatusEnum'
+      required:
+      - current_status
+      - detail
+    TokenObtainBadRequest:
+      anyOf:
+      - $ref: '#/components/schemas/DetailError'
+      - $ref: '#/components/schemas/TokenObtainValidationError'
+    TokenObtainPair:
+      type: object
+      properties:
+        username:
+          type: string
+          writeOnly: true
+        password:
+          type: string
+          writeOnly: true
+        access:
+          type: string
+          readOnly: true
+        refresh:
+          type: string
+          readOnly: true
+      required:
+      - access
+      - password
+      - refresh
+      - username
+    TokenObtainValidationError:
+      type: object
+      properties:
+        username:
+          type: array
+          items:
+            type: string
+        password:
+          type: array
+          items:
+            type: string
+    TokenRefresh:
+      type: object
+      properties:
+        access:
+          type: string
+          readOnly: true
+        refresh:
+          type: string
+      required:
+      - access
+      - refresh
+    TokenRefreshBadRequest:
+      anyOf:
+      - $ref: '#/components/schemas/DetailError'
+      - $ref: '#/components/schemas/RefreshTokenValidationError'
+    TokenValidationMessage:
+      type: object
+      properties:
+        token_class:
+          type: string
+        token_type:
+          type: string
+        message:
+          type: string
+      required:
+      - message
+      - token_class
+      - token_type
+  securitySchemes:
+    jwtAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

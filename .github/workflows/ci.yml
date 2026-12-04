@@ -15,6 +15,7 @@ on:
 
 jobs:
   decide:
+    name: ${{ github.event_name == 'pull_request' && 'PR decision' || 'Push decision' }}
     runs-on: ubuntu-latest
     outputs:
       run_tests: ${{ steps.check.outputs.run_tests }}
@@ -46,6 +47,7 @@ jobs:
           fi
           echo "run_tests=true" >> "$GITHUB_OUTPUT"
   tests:
+    name: ${{ github.event_name == 'pull_request' && 'PR tests' || 'Push tests' }}
     needs: decide
     if: needs.decide.outputs.run_tests == 'true'
     runs-on: ubuntu-latest

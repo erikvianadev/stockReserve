@@ -37,6 +37,7 @@ jobs:
             -f base=stock/service \
             --jq 'length'); then
             if (( open_count > 0 )); then
+              echo "Open PR detected; tests will run in the PR workflow"
               echo "run_tests=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi

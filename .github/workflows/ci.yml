@@ -2,14 +2,54 @@ name: StockReserve CI
 
 permissions:
   contents: read
+  pull-requests: read
 
 on:
+  push:
+    branches:
+      - "**"
+
   pull_request:
     branches:
       - stock/service
 
 jobs:
+  decide:
+    name: ${{ github.event_name == 'pull_request' && 'PR decision' || 'Push decision' }}
+    runs-on: ubuntu-latest
+    outputs:
+      run_tests: ${{ steps.check.outputs.run_tests }}
+
+    steps:
+      - name: Decide whether tests should run
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != "push" || "$GITHUB_REF_NAME" == "stock/service" ]]; then
+            echo "run_tests=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if open_count=$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/pulls" \
+            -f state=open \
+            -f head="$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" \
+            -f base=stock/service \
+            --jq 'length'); then
+            if (( open_count > 0 )); then
+              echo "Open PR detected; tests will run in the PR workflow"
+              echo "run_tests=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          else
+            echo "PR lookup failed; running tests as fallback"
+          fi
+          echo "run_tests=true" >> "$GITHUB_OUTPUT"
   tests:
+    name: ${{ github.event_name == 'pull_request' && 'PR tests' || 'Push tests' }}
+    needs: decide
+    if: needs.decide.outputs.run_tests == 'true'
     runs-on: ubuntu-latest
 
     services:

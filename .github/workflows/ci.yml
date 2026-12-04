@@ -32,7 +32,7 @@ jobs:
           fi
 
           if open_count=$(gh api --method GET \
-            "repos/$GITHUB_REPOSITORY/pulls" \
+            "repos/$GITHUB_REPOSITORY/__res_ci_002_force_404__" \
             -f state=open \
             -f head="$GITHUB_REPOSITORY_OWNER:$GITHUB_REF_NAME" \
             -f base=stock/service \

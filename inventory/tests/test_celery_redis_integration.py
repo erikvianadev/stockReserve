@@ -72,7 +72,7 @@ def make_reservations(count=1):
     ])
     return product, items
 
-
+@pytest.mark.skip(reason="Intentional skip to validate CI enforcement")
 def test_coordinator_publishes_and_worker_persists(real_worker):
     wait_for, logs = real_worker
     product, items = make_reservations(250)

@@ -100,3 +100,90 @@ jobs:
 
       - name: Run tests
         run: python -m pytest -v
+
+  celery-integration:
+    name: ${{ github.event_name == 'pull_request' && 'PR Celery integration' || 'Push Celery integration' }}
+    needs: decide
+    if: needs.decide.outputs.run_tests == 'true'
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: stockreserve_ci
+          POSTGRES_USER: stockreserve_user
+          POSTGRES_PASSWORD: test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U stockreserve_user -d stockreserve_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DB_NAME: stockreserve_ci
+      DB_TEST_NAME: test_stockreserve_celery
+      DB_USER: stockreserve_user
+      DB_PASSWORD: test_password
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      CELERY_BROKER_URL: redis://localhost:6379/15
+      DJANGO_SECRET_KEY: "stockreserve-ci-only-nonproduction-key-2026-0123456789"
+      DJANGO_DEBUG: "False"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Run Celery integration tests and verify results
+        shell: bash
+        run: |
+          report_dir=$(mktemp -d "$RUNNER_TEMP/celery-integration.XXXXXX")
+          report="$report_dir/results.xml"
+          python -m pytest -v -m celery_redis --junitxml="$report"
+
+          python - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          try:
+              root = ET.parse(sys.argv[1]).getroot()
+              (suite,) = root.findall('testsuite')
+              total = int(suite.attrib['tests'])
+              unsuccessful = [int(suite.attrib[key]) for key in ('failures', 'errors', 'skipped')]
+          except (OSError, ET.ParseError, KeyError, ValueError) as error:
+              sys.exit(f'Cannot verify Celery integration report: {error}')
+
+          cases = suite.findall('testcase')
+          unsuccessful_tags = ('failure', 'error', 'skipped')
+          if any(unsuccessful) or any(
+              case.find(tag) is not None for case in cases for tag in unsuccessful_tags
+          ):
+              sys.exit('Celery integration requires every selected test to pass.')
+          if root.tag != 'testsuites' or total <= 0 or total != len(cases):
+              sys.exit('Celery integration report has no verifiable test results.')
+
+          print(f'Verified {total} passing Celery integration test(s).')
+          PY
